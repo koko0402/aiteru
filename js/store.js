@@ -1,0 +1,406 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
+import { SUPABASE_URL, SUPABASE_KEY, LOGIN_DOMAIN } from './config.js';
+import { ymd, expand } from './lib/dates.js';
+
+export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, storageKey: 'aiteru-auth' },
+});
+
+export const S = {
+  ready: false,
+  user: null,
+  me: null,
+  profiles: new Map(),
+  friends: [],
+  incoming: [],
+  outgoing: [],
+  groups: [],
+  raw: [],
+  events: new Map(),
+  loaded: null,
+  offline: false,
+  syncing: false,
+};
+
+// ── local preferences ──
+const PREF_KEY = 'aiteru-prefs';
+export const prefs = Object.assign(
+  { weekStart: 0, hidden: [], group: null, lastShare: null, colors: {}, installHint: true },
+  safeJSON(localStorage.getItem(PREF_KEY)),
+);
+export function savePrefs() { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); emit(); }
+function safeJSON(s) { try { return JSON.parse(s) || {}; } catch { return {}; } }
+
+// ── change notification ──
+const subs = new Set();
+export const subscribe = (fn) => { subs.add(fn); return () => subs.delete(fn); };
+let queued = false;
+export function emit() {
+  if (queued) return;
+  queued = true;
+  queueMicrotask(() => { queued = false; subs.forEach((f) => f()); });
+}
+
+// ── people ──
+export const nameOf = (id) => (id === S.user?.id ? 'じぶん' : S.profiles.get(id)?.name || '?');
+export const colorOf = (id) => prefs.colors[id] || S.profiles.get(id)?.color || '#5f6b73';
+const byName = (a, b) => nameOf(a).localeCompare(nameOf(b), 'ja');
+
+export function people() {
+  if (!S.user) return [];
+  const me = S.user.id;
+  const friends = [...S.friends].sort(byName);
+  const others = new Set();
+  for (const g of S.groups) for (const m of g.members) if (m !== me && !S.friends.includes(m)) others.add(m);
+  return [me, ...friends, ...[...others].sort(byName)];
+}
+
+export function visiblePeople() {
+  const all = people();
+  if (prefs.group) {
+    const g = S.groups.find((x) => x.id === prefs.group);
+    if (g) return all.filter((id) => g.members.includes(id));
+  }
+  return all.filter((id) => !prefs.hidden.includes(id));
+}
+
+// ── auth ──
+const emailOf = (handle) => `${handle.trim().toLowerCase()}@${LOGIN_DOMAIN}`;
+
+export async function signIn(handle, password) {
+  const { error } = await sb.auth.signInWithPassword({ email: emailOf(handle), password });
+  if (error) {
+    if (/invalid/i.test(error.message)) throw new Error('IDかパスワードがちがいます');
+    throw new Error('つながりませんでした。電波を確認してください');
+  }
+}
+
+export async function signUp({ handle, password, name, color }) {
+  let res;
+  try {
+    res = await fetch(`${SUPABASE_URL}/functions/v1/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', apikey: SUPABASE_KEY },
+      body: JSON.stringify({ handle, password, name, color }),
+    });
+  } catch {
+    throw new Error('つながりませんでした。電波を確認してください');
+  }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error({
+      taken: 'そのIDはもう使われています',
+      handle: 'IDは半角の英小文字・数字・_ で3〜16文字です',
+      password: 'パスワードは6文字以上にしてください',
+      name: '名前を入れてください',
+    }[j.error] || '登録できませんでした。少し待ってもう一度どうぞ');
+  }
+  await signIn(handle, password);
+}
+
+export async function signOut() {
+  await sb.auth.signOut();
+}
+
+export async function changePassword(pw) {
+  const { error } = await sb.auth.updateUser({ password: pw });
+  if (error) throw new Error(/different|same/i.test(error.message) ? '今と同じパスワードです' : '変更できませんでした');
+}
+
+export async function deleteAccount() {
+  const { error } = await sb.rpc('delete_my_account');
+  if (error) throw new Error('削除できませんでした');
+  localStorage.removeItem(cacheKey());
+  await sb.auth.signOut();
+}
+
+// ── session lifecycle ──
+let channel = null;
+export async function boot() {
+  const { data } = await sb.auth.getSession();
+  if (data.session) await startSession(data.session.user);
+  S.ready = true;
+  emit();
+  sb.auth.onAuthStateChange((_event, session) => {
+    const uid = session?.user?.id ?? null;
+    if (uid === (S.user?.id ?? null)) return;
+    setTimeout(() => (uid ? startSession(session.user) : endSession()), 0);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && S.user) refreshAll();
+  });
+  window.addEventListener('online', () => S.user && refreshAll());
+}
+
+async function startSession(user) {
+  S.user = user;
+  restoreCache();
+  emit();
+  try { await refreshSocial(); } catch (e) { markOffline(e); }
+  listen();
+}
+
+function endSession() {
+  channel?.unsubscribe();
+  channel = null;
+  Object.assign(S, { user: null, me: null, profiles: new Map(), friends: [], incoming: [], outgoing: [], groups: [], raw: [], events: new Map(), loaded: null });
+  emit();
+}
+
+function listen() {
+  channel?.unsubscribe();
+  let t1, t2;
+  const ev = () => { clearTimeout(t1); t1 = setTimeout(() => refreshEvents().catch(markOffline), 250); };
+  const so = () => { clearTimeout(t2); t2 = setTimeout(() => refreshSocial().catch(markOffline), 250); };
+  channel = sb.channel('aiteru-' + S.user.id)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, ev)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, so)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members' }, so)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, so)
+    .subscribe();
+}
+
+export async function refreshAll() {
+  try { await refreshSocial(); } catch (e) { markOffline(e); }
+}
+
+function markOffline(e) {
+  console.warn(e);
+  if (!navigator.onLine || /fetch|network/i.test(String(e?.message || e))) { S.offline = true; emit(); }
+}
+
+// ── friends & groups ──
+export async function refreshSocial() {
+  const [p, f, g, m] = await Promise.all([
+    sb.from('profiles').select('id,handle,name,color'),
+    sb.from('friendships').select('requester,addressee,status,created_at'),
+    sb.from('groups').select('id,name,color,owner,invite_code,created_at').order('created_at'),
+    sb.from('group_members').select('group_id,user_id,joined_at'),
+  ]);
+  for (const r of [p, f, g, m]) if (r.error) throw r.error;
+  const me = S.user.id;
+  S.profiles = new Map(p.data.map((x) => [x.id, x]));
+  S.me = S.profiles.get(me) || S.me;
+  S.friends = f.data.filter((x) => x.status === 'accepted').map((x) => (x.requester === me ? x.addressee : x.requester));
+  S.incoming = f.data.filter((x) => x.status === 'pending' && x.addressee === me).map((x) => ({ id: x.requester, at: x.created_at }));
+  S.outgoing = f.data.filter((x) => x.status === 'pending' && x.requester === me).map((x) => ({ id: x.addressee, at: x.created_at }));
+  S.groups = g.data.map((gr) => ({
+    ...gr,
+    members: m.data.filter((x) => x.group_id === gr.id).sort((a, b) => a.joined_at.localeCompare(b.joined_at)).map((x) => x.user_id),
+  }));
+  if (prefs.group && !S.groups.some((x) => x.id === prefs.group)) prefs.group = null;
+  S.offline = false;
+  saveCache();
+  emit();
+  await refreshEvents();
+}
+
+export async function findProfile(handle) {
+  const { data, error } = await sb.rpc('find_profile', { p_handle: handle.replace(/^@/, '') });
+  if (error) throw new Error('探せませんでした');
+  return data?.[0] || null;
+}
+
+export async function sendRequest(handle) {
+  const { data, error } = await sb.rpc('send_friend_request', { p_handle: handle.replace(/^@/, '') });
+  if (error) throw new Error('送れませんでした');
+  await refreshSocial();
+  return data; // sent | pending | accepted | already | self | not_found
+}
+export async function acceptFriend(id) {
+  const { error } = await sb.rpc('accept_friend', { p_requester: id });
+  if (error) throw new Error('承認できませんでした');
+  await refreshSocial();
+}
+export async function removeFriendship(otherId) {
+  const me = S.user.id;
+  const { error } = await sb.from('friendships').delete()
+    .or(`and(requester.eq.${me},addressee.eq.${otherId}),and(requester.eq.${otherId},addressee.eq.${me})`);
+  if (error) throw new Error('できませんでした');
+  await refreshSocial();
+}
+
+export async function createGroup(name, color) {
+  const { data, error } = await sb.rpc('create_group', { p_name: name, p_color: color });
+  if (error) throw new Error('作れませんでした');
+  await refreshSocial();
+  return data;
+}
+export async function previewGroup(code) {
+  const { data, error } = await sb.rpc('group_preview', { p_code: code });
+  if (error) throw new Error('読みこめませんでした');
+  return data?.[0] || null;
+}
+export async function joinGroup(code) {
+  const { data, error } = await sb.rpc('join_group', { p_code: code });
+  if (error) throw new Error(/full/.test(error.message) ? 'このグループは満員です' : '参加できませんでした');
+  await refreshSocial();
+  return data;
+}
+export async function updateGroup(id, fields) {
+  const { error } = await sb.from('groups').update(fields).eq('id', id);
+  if (error) throw new Error('保存できませんでした');
+  await refreshSocial();
+}
+export async function resetGroupCode(id) {
+  const { error } = await sb.rpc('reset_group_code', { p_group: id });
+  if (error) throw new Error('できませんでした');
+  await refreshSocial();
+}
+export async function leaveGroup(id, userId = S.user.id) {
+  const { error } = await sb.from('group_members').delete().eq('group_id', id).eq('user_id', userId);
+  if (error) throw new Error('できませんでした');
+  if (prefs.group === id && userId === S.user.id) { prefs.group = null; savePrefs(); }
+  await refreshSocial();
+}
+export async function deleteGroup(id) {
+  const { error } = await sb.from('groups').delete().eq('id', id);
+  if (error) throw new Error('削除できませんでした');
+  if (prefs.group === id) { prefs.group = null; savePrefs(); }
+  await refreshSocial();
+}
+
+export async function updateProfile(fields) {
+  const { error } = await sb.from('profiles').update(fields).eq('id', S.user.id);
+  if (error) throw new Error('保存できませんでした');
+  await refreshSocial();
+}
+
+export async function feedToken() {
+  const { data, error } = await sb.from('feed_tokens').select('token').maybeSingle();
+  if (error) throw new Error('読みこめませんでした');
+  return data?.token;
+}
+export async function resetFeedToken() {
+  const { data, error } = await sb.rpc('reset_feed_token');
+  if (error) throw new Error('できませんでした');
+  return data;
+}
+export const feedUrl = (token) => `${SUPABASE_URL}/functions/v1/feed?t=${token}`;
+
+// ── events ──
+const SEL = 'id,owner,start_at,end_at,all_day,show_details,share_friends,repeat_weeks,repeat_until,exdates,created_at,updated_at,'
+  + 'details:event_details(title,memo,place),shares:event_shares(user_id,group_id)';
+
+function toEvent(r) {
+  return {
+    id: r.id,
+    owner: r.owner,
+    mine: r.owner === S.user?.id,
+    start: new Date(r.start_at),
+    end: new Date(r.end_at),
+    allDay: r.all_day,
+    showDetails: r.show_details,
+    shareFriends: r.share_friends,
+    repeatWeeks: r.repeat_weeks,
+    repeatUntil: r.repeat_until,
+    exdates: r.exdates || [],
+    title: r.details?.title ?? null,
+    memo: r.details?.memo ?? '',
+    place: r.details?.place ?? '',
+    users: (r.shares || []).filter((s) => s.user_id).map((s) => s.user_id),
+    groups: (r.shares || []).filter((s) => s.group_id).map((s) => s.group_id),
+    createdAt: new Date(r.created_at),
+  };
+}
+
+export function ensureRange(from, to) {
+  if (!S.user) return Promise.resolve();
+  if (S.loaded && from >= S.loaded.from && to <= S.loaded.to) return Promise.resolve();
+  S.loaded = S.loaded
+    ? { from: new Date(Math.min(from, S.loaded.from)), to: new Date(Math.max(to, S.loaded.to)) }
+    : { from, to };
+  return refreshEvents().catch(markOffline);
+}
+
+let inflight = null, again = false;
+export function refreshEvents() {
+  if (!S.loaded || !S.user) return Promise.resolve();
+  if (inflight) { again = true; return inflight; }
+  inflight = (async () => {
+    S.syncing = true;
+    try {
+      do {
+        again = false;
+        const { from, to } = S.loaded;
+        const { data, error } = await sb.from('events').select(SEL)
+          .lt('start_at', to.toISOString())
+          .or(`end_at.gt.${from.toISOString()},and(repeat_weeks.gt.0,or(repeat_until.is.null,repeat_until.gte.${ymd(from)}))`)
+          .order('start_at');
+        if (error) throw error;
+        S.raw = data;
+        S.events = new Map(data.map((r) => [r.id, toEvent(r)]));
+        S.offline = false;
+      } while (again);
+      saveCache();
+    } finally {
+      S.syncing = false;
+      inflight = null;
+      emit();
+    }
+  })();
+  return inflight;
+}
+
+export function occurrencesIn(from, to, owners) {
+  const out = [];
+  for (const ev of S.events.values()) {
+    if (owners && !owners.has(ev.owner)) continue;
+    out.push(...expand(ev, from, to));
+  }
+  const order = new Map(people().map((id, i) => [id, i]));
+  return out.sort((a, b) =>
+    (b.ev.allDay - a.ev.allDay) || (a.start - b.start) || ((order.get(a.ev.owner) ?? 99) - (order.get(b.ev.owner) ?? 99)));
+}
+
+export async function saveEvent(p) {
+  const { data, error } = await sb.rpc('save_event', { p });
+  if (error) { console.warn(error); throw new Error('保存できませんでした'); }
+  await refreshEvents();
+  return data;
+}
+export async function deleteEvent(id) {
+  const { error } = await sb.from('events').delete().eq('id', id);
+  if (error) throw new Error('削除できませんでした');
+  S.events.delete(id);
+  emit();
+  refreshEvents().catch(markOffline);
+}
+export async function skipDay(ev, day) {
+  const exdates = [...new Set([...ev.exdates, day])];
+  const { error } = await sb.from('events').update({ exdates, updated_at: new Date().toISOString() }).eq('id', ev.id);
+  if (error) throw new Error('削除できませんでした');
+  await refreshEvents();
+}
+export async function endRepeatBefore(ev, day) {
+  const d = new Date(day + 'T00:00:00');
+  d.setDate(d.getDate() - 1);
+  const { error } = await sb.from('events').update({ repeat_until: ymd(d), updated_at: new Date().toISOString() }).eq('id', ev.id);
+  if (error) throw new Error('削除できませんでした');
+  await refreshEvents();
+}
+
+// ── cache for instant start and offline viewing ──
+function cacheKey() { return 'aiteru-cache-' + (S.user?.id || ''); }
+function saveCache() {
+  if (!S.user) return;
+  try {
+    localStorage.setItem(cacheKey(), JSON.stringify({
+      v: 1,
+      profiles: [...S.profiles.values()],
+      friends: S.friends, incoming: S.incoming, outgoing: S.outgoing, groups: S.groups,
+      raw: S.raw,
+      loaded: S.loaded && { from: +S.loaded.from, to: +S.loaded.to },
+    }));
+  } catch { /* storage full: the app still works online */ }
+}
+function restoreCache() {
+  const c = safeJSON(localStorage.getItem(cacheKey()));
+  if (c.v !== 1) return;
+  S.profiles = new Map((c.profiles || []).map((x) => [x.id, x]));
+  S.me = S.profiles.get(S.user.id) || null;
+  Object.assign(S, { friends: c.friends || [], incoming: c.incoming || [], outgoing: c.outgoing || [], groups: c.groups || [] });
+  S.raw = c.raw || [];
+  S.events = new Map(S.raw.map((r) => [r.id, toEvent(r)]));
+  if (c.loaded) S.loaded = { from: new Date(c.loaded.from), to: new Date(c.loaded.to) };
+}
