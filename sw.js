@@ -1,6 +1,6 @@
 // App files: network first (so updates show at once), cache as the fallback when offline.
 // Data from Supabase is never cached here; the app keeps its own copy of the last view.
-const CACHE = 'aiteru-v2';
+const CACHE = 'aiteru-v3';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/config.js', './js/store.js', './js/lib/dates.js', './js/lib/dom.js',

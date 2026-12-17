@@ -1,5 +1,5 @@
 import { h, icon, toast, ask, copyText, busy, openSheet, sheetHead } from '../lib/dom.js';
-import { S, prefs, savePrefs, updateProfile, signOut, changePassword, deleteAccount, feedToken, resetFeedToken, feedUrl } from '../store.js';
+import { S, prefs, savePrefs, updateProfile, signOut, changePassword, deleteAccount, feedToken, resetFeedToken, feedUrl, inApp } from '../store.js';
 import { palette } from './sheets.js';
 
 let nameDraft = null;
@@ -47,7 +47,10 @@ export function renderSettings(main, rerender) {
             type: 'button', role: 'radio', 'aria-checked': String(prefs.weekStart === v), onclick: () => { prefs.weekStart = v; savePrefs(); },
           }, l))))),
 
-    standalone ? null : h('section.blk',
+    inApp ? h('section.blk',
+      h('h2.sec', 'ウィジェット'),
+      h('p.muted', 'ホーム画面の空いているところを長押し → 「ウィジェット」 → 「あいてる？」で、今日からの予定を置けます。友だちの予定も出ます。'))
+    : standalone ? null : h('section.blk',
       h('h2.sec', 'ホーム画面に置く'),
       install
         ? [h('p.muted', 'アプリのように一発で開けます。長押しで「予定を追加」もすぐ出せます。'),

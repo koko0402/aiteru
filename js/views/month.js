@@ -18,6 +18,10 @@ export function goMonth(delta) {
   cur = { y: d.getFullYear(), m: d.getMonth() };
   slide = delta > 0 ? 'from-right' : delta < 0 ? 'from-left' : '';
 }
+export function showMonthOf(d) {
+  cur = { y: d.getFullYear(), m: d.getMonth() };
+  slide = '';
+}
 export function goToday() {
   const t = new Date();
   slide = t.getFullYear() * 12 + t.getMonth() > cur.y * 12 + cur.m ? 'from-right' : t.getFullYear() * 12 + t.getMonth() < cur.y * 12 + cur.m ? 'from-left' : '';

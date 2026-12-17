@@ -165,6 +165,9 @@ export function toast(msg) {
 }
 
 export async function shareOrCopy({ title, text, url }) {
+  if (window.AiteruNative?.share) {
+    try { window.AiteruNative.share(title || '', [text, url].filter(Boolean).join('\n')); return 'shared'; } catch {}
+  }
   if (navigator.share) {
     try { await navigator.share({ title, text, url }); return 'shared'; }
     catch (e) { if (e.name === 'AbortError') return 'cancel'; }

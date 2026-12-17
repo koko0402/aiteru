@@ -1,12 +1,13 @@
 import { h, fill, icon, toast } from './lib/dom.js';
 import { S, boot, subscribe } from './store.js';
 import { renderAuth } from './views/auth.js';
-import { renderMonth } from './views/month.js';
+import { renderMonth, showMonthOf } from './views/month.js';
 import { renderFree } from './views/free.js';
 import { renderFriends } from './views/friends.js';
 import { renderSettings } from './views/settings.js';
 import { openEditor } from './views/editor.js';
-import { openAddFriend, openJoin } from './views/sheets.js';
+import { openAddFriend, openJoin, openDay } from './views/sheets.js';
+import { fromYmd } from './lib/dates.js';
 
 const TABS = [
   { key: 'cal', label: 'カレンダー', icon: 'cal' },
@@ -35,6 +36,10 @@ function route() {
   }
   if (a === 'add' && b) { history.replaceState(null, '', '#/friends'); tab = 'friends'; openAddFriend(b); }
   else if (a === 'join' && b) { history.replaceState(null, '', '#/friends'); tab = 'friends'; openJoin(b); }
+  else if (a === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(b || '')) {
+    history.replaceState(null, '', '#/cal'); tab = 'cal';
+    const d = fromYmd(b); showMonthOf(d); setTimeout(() => openDay(d), 60);
+  }
   else if (a === 'new') { history.replaceState(null, '', '#/cal'); tab = 'cal'; setTimeout(() => openEditor({}), 60); }
   else tab = VIEWS[a] ? a : 'cal';
   draw();

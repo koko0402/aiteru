@@ -138,9 +138,11 @@ async function startSession(user) {
   emit();
   try { await refreshSocial(); } catch (e) { markOffline(e); }
   listen();
+  nativeLink();
 }
 
 function endSession() {
+  try { NATIVE?.clear(); } catch {}
   channel?.unsubscribe();
   channel = null;
   Object.assign(S, { user: null, me: null, profiles: new Map(), friends: [], incoming: [], outgoing: [], groups: [], raw: [], events: new Map(), loaded: null });
@@ -274,9 +276,24 @@ export async function feedToken() {
 export async function resetFeedToken() {
   const { data, error } = await sb.rpc('reset_feed_token');
   if (error) throw new Error('できませんでした');
+  if (NATIVE && data) try { NATIVE.setFeed(feedUrl(data)); } catch {}
   return data;
 }
 export const feedUrl = (token) => `${SUPABASE_URL}/functions/v1/feed?t=${token}`;
+
+// ── Android アプリ（WebView）との橋渡し：ウィジェットに読みこみ用URLを渡す ──
+const NATIVE = window.AiteruNative;
+export const inApp = !!NATIVE;
+let nativeT;
+function nativePoke() {
+  if (!NATIVE) return;
+  clearTimeout(nativeT);
+  nativeT = setTimeout(() => { try { NATIVE.refresh(); } catch {} }, 1500);
+}
+async function nativeLink() {
+  if (!NATIVE) return;
+  try { const t = await feedToken(); if (t) NATIVE.setFeed(feedUrl(t)); } catch {}
+}
 
 // ── events ──
 const SEL = 'id,owner,start_at,end_at,all_day,show_details,share_friends,repeat_weeks,repeat_until,exdates,created_at,updated_at,'
@@ -333,6 +350,7 @@ export function refreshEvents() {
         S.offline = false;
       } while (again);
       saveCache();
+      nativePoke();
     } finally {
       S.syncing = false;
       inflight = null;
