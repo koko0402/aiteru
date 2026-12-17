@@ -27,6 +27,7 @@ export function renderSettings(main, rerender) {
   const install = window.__installPrompt;
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const android = /android/i.test(navigator.userAgent);
   const url = token ? feedUrl(token) : '';
 
   main.append(h('div.list-page',
@@ -46,6 +47,11 @@ export function renderSettings(main, rerender) {
           [[0, '日曜'], [1, '月曜']].map(([v, l]) => h('button' + (prefs.weekStart === v ? '.on' : ''), {
             type: 'button', role: 'radio', 'aria-checked': String(prefs.weekStart === v), onclick: () => { prefs.weekStart = v; savePrefs(); },
           }, l))))),
+
+    !inApp && android ? h('section.blk',
+      h('h2.sec', 'Androidアプリ'),
+      h('p.muted', 'アプリにすると、ホーム画面に予定のウィジェットを置けます。ダウンロードしたファイルを開いてインストールしてください（はじめてのときは「この提供元のアプリを許可」が出ます）。'),
+      h('a.btn.primary', { href: 'https://github.com/koko0402/aiteru/releases/latest/download/aiteru.apk' }, icon('install', 18), 'アプリをダウンロード')) : null,
 
     inApp ? h('section.blk',
       h('h2.sec', 'ウィジェット'),
