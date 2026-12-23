@@ -57,6 +57,11 @@ export function renderSettings(main, rerender) {
       h('a.btn.primary', { href: 'https://github.com/koko0402/aiteru/releases/latest/download/timo.apk' }, icon('install', 18), 'アプリをダウンロード')) : null,
 
     inApp ? h('section.blk',
+      h('h2.sec', 'アプリの更新'),
+      h('p.muted', 'アイコンの下の名前が「あいてる？」なら、前のアプリです。ダウンロードして上から入れると「TIMO」になります。予定は消えません。'),
+      h('a.btn.primary', { href: 'https://github.com/koko0402/aiteru/releases/latest/download/timo.apk' }, icon('install', 18), '新しいアプリをダウンロード')) : null,
+
+    inApp ? h('section.blk',
       h('h2.sec', 'ウィジェット'),
       h('p.muted', 'ホーム画面の空いているところを長押し → 「ウィジェット」 → 「TIMO」で、今日からの予定を置けます。友だちの予定も出ます。'))
     : standalone ? null : h('section.blk',
