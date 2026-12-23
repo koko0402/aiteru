@@ -1,6 +1,7 @@
 import { h, icon, toast, ask, copyText, busy, openSheet, sheetHead } from '../lib/dom.js';
 import { S, prefs, savePrefs, updateProfile, signOut, changePassword, deleteAccount, feedToken, resetFeedToken, feedUrl, inApp } from '../store.js';
 import { palette } from './sheets.js';
+import { noticeSettings, openHistory } from './notices.js';
 
 let nameDraft = null;
 let token = null;
@@ -48,14 +49,16 @@ export function renderSettings(main, rerender) {
             type: 'button', role: 'radio', 'aria-checked': String(prefs.weekStart === v), onclick: () => { prefs.weekStart = v; savePrefs(); },
           }, l))))),
 
+    noticeSettings(),
+
     !inApp && android ? h('section.blk',
       h('h2.sec', 'Androidアプリ'),
       h('p.muted', 'アプリにすると、ホーム画面に予定のウィジェットを置けます。ダウンロードしたファイルを開いてインストールしてください（はじめてのときは「この提供元のアプリを許可」が出ます）。'),
-      h('a.btn.primary', { href: 'https://github.com/koko0402/aiteru/releases/latest/download/aiteru.apk' }, icon('install', 18), 'アプリをダウンロード')) : null,
+      h('a.btn.primary', { href: 'https://github.com/koko0402/aiteru/releases/latest/download/timo.apk' }, icon('install', 18), 'アプリをダウンロード')) : null,
 
     inApp ? h('section.blk',
       h('h2.sec', 'ウィジェット'),
-      h('p.muted', 'ホーム画面の空いているところを長押し → 「ウィジェット」 → 「あいてる？」で、今日からの予定を置けます。友だちの予定も出ます。'))
+      h('p.muted', 'ホーム画面の空いているところを長押し → 「ウィジェット」 → 「TIMO」で、今日からの予定を置けます。友だちの予定も出ます。'))
     : standalone ? null : h('section.blk',
       h('h2.sec', 'ホーム画面に置く'),
       install
@@ -84,6 +87,7 @@ export function renderSettings(main, rerender) {
 
     h('section.blk',
       h('h2.sec', 'アカウント'),
+      h('button.row', { type: 'button', onclick: openHistory }, h('span.grow', '自分の予定の履歴'), icon('right', 18)),
       h('button.row', { type: 'button', onclick: openPassword }, h('span.grow', 'パスワードを変える'), icon('right', 18)),
       h('button.row', { type: 'button', onclick: async () => {
         if (await ask({ title: 'ログアウトしますか？', body: `もう一度使うときは ID @${me.handle} とパスワードでログインします。`, ok: 'ログアウト' })) signOut();
@@ -93,7 +97,7 @@ export function renderSettings(main, rerender) {
           deleteAccount().catch((e) => toast(e.message));
         }
       } }, h('span.grow', 'アカウントを削除'))),
-    h('p.foot.center', 'あいてる？')));
+    h('p.foot.center', 'TIMO')));
 }
 
 function openFeedHelp(url) {

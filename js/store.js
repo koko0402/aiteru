@@ -17,6 +17,9 @@ export const S = {
   groups: [],
   raw: [],
   events: new Map(),
+  proposals: [],
+  notices: [],
+  muted: [],
   loaded: null,
   offline: false,
   syncing: false,
@@ -25,7 +28,7 @@ export const S = {
 // ── local preferences ──
 const PREF_KEY = 'aiteru-prefs';
 export const prefs = Object.assign(
-  { weekStart: 0, hidden: [], group: null, lastShare: null, colors: {}, installHint: true },
+  { weekStart: 0, hidden: [], group: null, lastShare: null, colors: {}, installHint: true, calView: 'month' },
   safeJSON(localStorage.getItem(PREF_KEY)),
 );
 export function savePrefs() { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); emit(); }
@@ -145,20 +148,28 @@ function endSession() {
   try { NATIVE?.clear(); } catch {}
   channel?.unsubscribe();
   channel = null;
-  Object.assign(S, { user: null, me: null, profiles: new Map(), friends: [], incoming: [], outgoing: [], groups: [], raw: [], events: new Map(), loaded: null });
+  Object.assign(S, { user: null, me: null, profiles: new Map(), friends: [], incoming: [], outgoing: [], groups: [], raw: [], events: new Map(), proposals: [], notices: [], muted: [], loaded: null });
+  lastNotice = null;
   emit();
 }
 
 function listen() {
   channel?.unsubscribe();
-  let t1, t2;
+  let t1, t2, t3, t4;
   const ev = () => { clearTimeout(t1); t1 = setTimeout(() => refreshEvents().catch(markOffline), 250); };
   const so = () => { clearTimeout(t2); t2 = setTimeout(() => refreshSocial().catch(markOffline), 250); };
+  const pr = () => { clearTimeout(t3); t3 = setTimeout(() => refreshProposals().catch(markOffline), 250); };
+  const no = () => { clearTimeout(t4); t4 = setTimeout(() => refreshNotices().catch(markOffline), 250); };
+  const talk = () => { talkSubs.forEach((f) => f()); };
   channel = sb.channel('aiteru-' + S.user.id)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, ev)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, so)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members' }, so)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, so)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'proposals' }, pr)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'notices' }, no)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'event_rsvps' }, () => { ev(); talk(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'event_comments' }, talk)
     .subscribe();
 }
 
@@ -194,7 +205,7 @@ export async function refreshSocial() {
   S.offline = false;
   saveCache();
   emit();
-  await refreshEvents();
+  await Promise.all([refreshEvents(), refreshProposals(), refreshNotices()]);
 }
 
 export async function findProfile(handle) {
@@ -296,8 +307,8 @@ async function nativeLink() {
 }
 
 // ── events ──
-const SEL = 'id,owner,start_at,end_at,all_day,show_details,share_friends,repeat_weeks,repeat_until,exdates,created_at,updated_at,'
-  + 'details:event_details(title,memo,place),shares:event_shares(user_id,group_id)';
+const SEL = 'id,owner,start_at,end_at,all_day,show_details,share_friends,repeat_weeks,repeat_until,exdates,created_at,updated_at,tentative,ask_rsvp,'
+  + 'details:event_details(title,memo,place),shares:event_shares(user_id,group_id),rsvps:event_rsvps(user_id,day,status)';
 
 function toEvent(r) {
   return {
@@ -317,6 +328,9 @@ function toEvent(r) {
     place: r.details?.place ?? '',
     users: (r.shares || []).filter((s) => s.user_id).map((s) => s.user_id),
     groups: (r.shares || []).filter((s) => s.group_id).map((s) => s.group_id),
+    tentative: !!r.tentative,
+    askRsvp: !!r.ask_rsvp,
+    rsvps: r.rsvps || [],
     createdAt: new Date(r.created_at),
   };
 }
@@ -385,17 +399,98 @@ export async function deleteEvent(id) {
   refreshEvents().catch(markOffline);
 }
 export async function skipDay(ev, day) {
-  const exdates = [...new Set([...ev.exdates, day])];
-  const { error } = await sb.from('events').update({ exdates, updated_at: new Date().toISOString() }).eq('id', ev.id);
+  const { error } = await sb.rpc('trim_repeat', { p_event: ev.id, p_day: day, p_mode: 'one' });
   if (error) throw new Error('削除できませんでした');
   await refreshEvents();
 }
 export async function endRepeatBefore(ev, day) {
-  const d = new Date(day + 'T00:00:00');
-  d.setDate(d.getDate() - 1);
-  const { error } = await sb.from('events').update({ repeat_until: ymd(d), updated_at: new Date().toISOString() }).eq('id', ev.id);
+  const { error } = await sb.rpc('trim_repeat', { p_event: ev.id, p_day: day, p_mode: 'after' });
   if (error) throw new Error('削除できませんでした');
   await refreshEvents();
+}
+
+// その日の予定に、その人が関わっているか（自分の予定か、「参加」と返事したもの）
+export const rsvpOf = (o, id) => o.ev.rsvps.find((r) => r.user_id === id && r.day === ymd(o.start))?.status || null;
+export const involved = (o, id) => o.ev.owner === id || rsvpOf(o, id) === 'yes';
+
+// ── 提案 ──
+export async function refreshProposals() {
+  if (!S.user) return;
+  const { data, error } = await sb.rpc('my_proposals');
+  if (error) throw error;
+  if (!S.user) return;
+  S.proposals = data || [];
+  saveCache();
+  emit();
+}
+const isFuture = (o) => new Date(o.end) > new Date();
+export const unanswered = (p) => p.status === 'open' && p.owner !== S.user?.id && p.options.some((o) => isFuture(o) && o.votes[S.user.id] == null);
+export const allAnswered = (p) => p.status === 'open' && p.members.every((m) => p.options.every((o) => o.votes[m.id] != null));
+
+async function call(fn, args, msg, after) {
+  const { data, error } = await sb.rpc(fn, args);
+  if (error) { console.warn(error); throw new Error(msg); }
+  await after?.();
+  return data;
+}
+export const createProposal = (p) => call('create_proposal', { p }, '送れませんでした', refreshProposals);
+export const voteProposal = (id, votes) => call('vote_proposal', { p_id: id, p_votes: votes }, '返事を送れませんでした', refreshProposals);
+export const cancelProposal = (id) => call('cancel_proposal', { p_id: id }, '取り消せませんでした', refreshProposals);
+export const decideProposal = (id, option) => call('decide_proposal', { p_id: id, p_option: option }, '決定できませんでした', () => Promise.all([refreshProposals(), refreshEvents()]));
+
+// ── 参加の返事とコメント ──
+const talkSubs = new Set();
+export const onTalk = (fn) => { talkSubs.add(fn); return () => talkSubs.delete(fn); };
+export const eventTalk = (id, day) => call('event_talk', { p_event: id, p_day: day }, '読みこめませんでした');
+export const setRsvp = (id, day, status) => call('set_rsvp', { p_event: id, p_day: day, p_status: status }, '返事を送れませんでした', refreshEvents);
+export const addComment = (id, body, reply) => call('add_comment', { p_event: id, p_body: body, p_reply: reply ?? null }, '送れませんでした');
+export async function deleteComment(id) {
+  const { error } = await sb.from('event_comments').delete().eq('id', id);
+  if (error) throw new Error('削除できませんでした');
+}
+export async function eventLog(eventId) {
+  let q = sb.from('event_log').select('*').order('at', { ascending: false }).limit(eventId ? 20 : 60);
+  if (eventId) q = q.eq('event_id', eventId);
+  const { data, error } = await q;
+  if (error) throw new Error('読みこめませんでした');
+  return data;
+}
+
+// ── お知らせ ──
+let lastNotice = null;
+let onNewNotice = null;
+export const whenNotice = (fn) => { onNewNotice = fn; };
+export async function refreshNotices() {
+  if (!S.user) return;
+  const [n, m] = await Promise.all([
+    sb.from('notices').select('*').order('id', { ascending: false }).limit(60),
+    sb.from('notice_prefs').select('muted').maybeSingle(),
+  ]);
+  if (n.error) throw n.error;
+  if (!S.user) return;
+  S.notices = n.data;
+  if (!m.error) S.muted = m.data?.muted || [];
+  const top = n.data[0]?.id ?? 0;
+  if (lastNotice !== null && top > lastNotice && !n.data[0].read_at) onNewNotice?.(n.data[0]);
+  lastNotice = top;
+  saveCache();
+  emit();
+}
+export const unreadCount = () => S.notices.filter((n) => !n.read_at).length;
+export async function readNotices() {
+  const top = S.notices[0]?.id;
+  if (!top || !unreadCount()) return;
+  const at = new Date().toISOString();
+  S.notices = S.notices.map((n) => (n.read_at ? n : { ...n, read_at: at }));
+  emit();
+  await sb.from('notices').update({ read_at: at }).is('read_at', null).lte('id', top);
+}
+export async function setMuted(cat, off) {
+  const muted = off ? [...new Set([...S.muted, cat])] : S.muted.filter((x) => x !== cat);
+  const { error } = await sb.from('notice_prefs').upsert({ user_id: S.user.id, muted });
+  if (error) throw new Error('保存できませんでした');
+  S.muted = muted;
+  emit();
 }
 
 // ── cache for instant start and offline viewing ──
@@ -407,7 +502,7 @@ function saveCache() {
       v: 1,
       profiles: [...S.profiles.values()],
       friends: S.friends, incoming: S.incoming, outgoing: S.outgoing, groups: S.groups,
-      raw: S.raw,
+      raw: S.raw, proposals: S.proposals, notices: S.notices,
       loaded: S.loaded && { from: +S.loaded.from, to: +S.loaded.to },
     }));
   } catch { /* storage full: the app still works online */ }
@@ -417,7 +512,7 @@ function restoreCache() {
   if (c.v !== 1) return;
   S.profiles = new Map((c.profiles || []).map((x) => [x.id, x]));
   S.me = S.profiles.get(S.user.id) || null;
-  Object.assign(S, { friends: c.friends || [], incoming: c.incoming || [], outgoing: c.outgoing || [], groups: c.groups || [] });
+  Object.assign(S, { friends: c.friends || [], incoming: c.incoming || [], outgoing: c.outgoing || [], groups: c.groups || [], proposals: c.proposals || [], notices: c.notices || [] });
   S.raw = c.raw || [];
   S.events = new Map(S.raw.map((r) => [r.id, toEvent(r)]));
   if (c.loaded) S.loaded = { from: new Date(c.loaded.from), to: new Date(c.loaded.to) };

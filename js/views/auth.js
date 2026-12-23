@@ -49,7 +49,7 @@ export function renderAuth(root) {
 
   fill(root, h('main.auth',
     h('div.auth-top',
-      h('h1.logo', 'あいてる', h('span', '？')),
+      h('h1.logo', 'TIMO'),
       h('p.tagline', '友だちと、予定を見せあうカレンダー')),
     h('div.auth-card',
       h('div.seg', { role: 'tablist' },

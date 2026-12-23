@@ -4,10 +4,12 @@ import { COLORS } from '../config.js';
 import {
   S, prefs, savePrefs, subscribe, people, visiblePeople, occurrencesIn, nameOf, colorOf,
   removeFriendship, acceptFriend, sendRequest, findProfile, createGroup, previewGroup, joinGroup,
-  updateGroup, resetGroupCode, leaveGroup, deleteGroup, ensureRange,
+  rsvpOf, updateGroup, resetGroupCode, leaveGroup, deleteGroup, ensureRange,
 } from '../store.js';
 import { dot, swatch, titleOf } from './shared.js';
 import { openEditor } from './editor.js';
+import { dayProposals, openProposer } from './proposals.js';
+import { talkBox } from './talk.js';
 
 export const inviteBase = () => location.origin + location.pathname;
 
@@ -33,34 +35,42 @@ export function openDay(d) {
 
 function dayContent(d) {
   const ids = visiblePeople();
-  const occ = occurrencesIn(d, addDays(d, 1), new Set(ids));
-  const out = [];
+  const me = S.user.id;
+  // 「参加」と返事した友だちの予定は、自分のところにも出す
+  const occ = occurrencesIn(d, addDays(d, 1));
+  const props = dayProposals(d);
+  const out = [...props];
+  let any = false;
   const none = [];
   for (const id of ids) {
-    const list = occ.filter((o) => o.ev.owner === id);
+    const list = occ.filter((o) => o.ev.owner === id || (id === me && rsvpOf(o, me) === 'yes'));
     if (!list.length) { none.push(id); continue; }
+    any = true;
     out.push(h('section.person-day',
       h('h3', dot(id), nameOf(id)),
       h('ul.ev-list', list.map((o) => h('li', eventRow(o, d))))));
   }
-  if (!occ.length) {
+  if (!any) {
     out.push(h('p.day-empty', ids.length > 1 ? 'この日はだれも予定を入れていません。' : 'この日の予定はありません。'));
   } else if (none.length) {
     out.push(h('p.day-free', h('b', '予定なし'), none.map((id) => h('span.who', dot(id), nameOf(id)))));
   }
+  if ((S.friends.length || S.groups.length) && d >= day0(new Date())) out.push(h('button.btn.wide.day-ask', { type: 'button', onclick: () => openProposer({ date: d }) }, 'この日に提案する'));
   if (ids.length < people().length) out.push(h('p.foot', '上の表示切りかえで選んだ人だけを出しています。'));
   return out;
 }
 
+export const openOcc = (o) => (o.ev.mine ? openEditor({ ev: o.ev, occDate: o.start }) : openEventDetail(o));
+
 function eventRow(o, onDay) {
   const ev = o.ev;
-  return h('button.ev-row' + (ev.title == null ? '.busy' : ''), {
+  return h('button.ev-row' + (ev.title == null ? '.busy' : '') + (ev.tentative ? '.tent' : ''), {
     type: 'button', '--c': colorOf(ev.owner),
-    onclick: () => (ev.mine ? openEditor({ ev, occDate: o.start }) : openEventDetail(o)),
+    onclick: () => openOcc(o),
   },
     h('span.ev-time', timeLabel(o, onDay)),
     h('span.ev-main',
-      h('span.ev-title', titleOf(ev)),
+      h('span.ev-title', ev.tentative ? h('em.tag.kari', '仮') : null, titleOf(ev)),
       ev.mine ? h('span.ev-share', shareSummary(ev)) : (ev.place ? h('span.ev-share', ev.place) : null)),
     ev.repeatWeeks ? icon('repeat', 16, 'meta') : null,
     ev.mine && !ev.showDetails ? icon('eyeOff', 16, 'meta') : null);
@@ -78,17 +88,20 @@ export function shareSummary(ev) {
 // ── someone else's plan ──
 export function openEventDetail(o) {
   const ev = o.ev;
-  openSheet((api) => [
+  const talk = ev.showDetails ? talkBox(o) : null;
+  openSheet((api) => { api.onclose = () => talk?.stop(); return [
     sheetHead('', api),
     h('div.sheet-body.detail', { '--c': colorOf(ev.owner) },
       h('p.owner', dot(ev.owner), `${nameOf(ev.owner)} の予定`),
       h('h2.detail-title' + (ev.title == null ? '.busy' : ''), titleOf(ev)),
+      ev.tentative ? h('p.detail-line', h('em.tag.kari', '仮'), 'まだ確定していない予定です') : null,
       ev.title == null ? h('p.muted', '内容は共有されていません。時間だけ見えています。') : null,
       h('p.detail-line', icon('clock', 18), `${mdw(o.start)} ${timeLabel(o)}`),
       ev.repeatWeeks ? h('p.detail-line', icon('repeat', 18), repeatText(ev)) : null,
       ev.place ? h('p.detail-line', icon('pin', 18), ev.place) : null,
-      ev.memo ? h('p.detail-memo', ev.memo) : null),
-  ], { label: '予定の詳細' });
+      ev.memo ? h('p.detail-memo', ev.memo) : null,
+      talk?.el),
+  ]; }, { label: '予定の詳細' });
 }
 
 export function repeatText(ev) {
@@ -209,7 +222,7 @@ export function openGroup(gid) {
         h('div.link-box', h('code', link),
           h('button.icon-btn', { type: 'button', 'aria-label': 'コピー', onclick: () => copyText(link).then(() => toast('コピーしました')) }, icon('copy', 20))),
         h('div.row-2',
-          h('button.btn.primary', { type: 'button', onclick: () => shareOrCopy({ title: g.name, text: `「${g.name}」の予定を「あいてる？」で共有しよう`, url: link }) }, icon('share', 18), 'リンクを送る'),
+          h('button.btn.primary', { type: 'button', onclick: () => shareOrCopy({ title: g.name, text: `「${g.name}」の予定を「TIMO」で共有しよう`, url: link }) }, icon('share', 18), 'リンクを送る'),
           owner ? h('button.btn.ghost', { type: 'button', onclick: async () => {
             if (await ask({ title: '招待リンクを作り直しますか？', body: '今のリンクは使えなくなります。参加済みの人はそのままです。', ok: '作り直す' })) {
               resetGroupCode(g.id).then(() => toast('新しいリンクにしました')).catch((e) => toast(e.message));

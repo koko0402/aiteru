@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "あいてる？",
-  "short_name": "あいてる？",
+  "name": "TIMO",
+  "short_name": "TIMO",
   "description": "友だちと、予定を見せあうカレンダー",
   "lang": "ja",
   "start_url": "./#/cal",

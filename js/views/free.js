@@ -1,8 +1,9 @@
 import { h, icon } from '../lib/dom.js';
 import { WD, addDays, day0, sameDay, startOfWeek, dayKind, mdw, SLOTS, slotBusy, covers } from '../lib/dates.js';
-import { S, prefs, visiblePeople, occurrencesIn, ensureRange, nameOf, colorOf } from '../store.js';
+import { S, prefs, visiblePeople, occurrencesIn, ensureRange, nameOf, colorOf, involved } from '../store.js';
 import { filterBar, dot } from './shared.js';
 import { openDay } from './sheets.js';
+import { proposalList, openProposer } from './proposals.js';
 
 let wk = null;
 const LOOKAHEAD = 56;
@@ -17,8 +18,7 @@ export function renderFree(main, rerender) {
   ensureRange(wk < today ? wk : today, addDays(searchFrom, LOOKAHEAD));
 
   const ids = visiblePeople();
-  const owners = new Set(ids);
-  const occ = occurrencesIn(wk, end, owners);
+  const occ = occurrencesIn(wk, end);
   const thisWeek = sameDay(wk, startOfWeek(today, prefs.weekStart));
   const last = days[6];
   const range = wk.getMonth() === last.getMonth()
@@ -50,12 +50,14 @@ export function renderFree(main, rerender) {
   for (const id of ids) {
     grid.append(h('div.fname', { role: 'rowheader' }, dot(id), h('span', nameOf(id))));
     for (const d of days) {
-      const mine = occ.filter((o) => o.ev.owner === id && covers(o, d));
+      const mine = occ.filter((o) => involved(o, id) && covers(o, d));
+      const firm = mine.filter((o) => !o.ev.tentative);
+      const sure = SLOTS.map((s) => firm.some((o) => slotBusy(o, d, s)));
       const busy = SLOTS.map((s) => mine.some((o) => slotBusy(o, d, s)));
       const label = `${nameOf(id)} ${d.getMonth() + 1}/${d.getDate()} ` + SLOTS.map((s, i) => `${s.label}${busy[i] ? '予定あり' : '空き'}`).join('、');
       grid.append(h('button.fcell' + (sameDay(d, today) ? '.today' : '') + (d < today ? '.past' : ''), {
         type: 'button', role: 'cell', 'aria-label': label, '--c': colorOf(id), onclick: () => openDay(d),
-      }, SLOTS.map((s, i) => h('i.slot' + (busy[i] ? '.busy' : '')))));
+      }, SLOTS.map((s, i) => h('i.slot' + (busy[i] ? '.busy' : '') + (busy[i] && !sure[i] ? '.tent' : '')))));
     }
   }
   if (ids.length > 1) {
@@ -70,21 +72,17 @@ export function renderFree(main, rerender) {
   }
   body.append(h('div.fgrid-wrap', { style: { '--cols': 7 } }, grid));
 
+  if (S.friends.length || S.groups.length) body.append(proposalList());
+
   // the answer people actually want: when is everyone free next?
   if (ids.length > 1) {
-    const ahead = occurrencesIn(searchFrom, addDays(searchFrom, LOOKAHEAD), owners);
-    const now = new Date();
-    const hits = [];
-    for (let i = 0; i < LOOKAHEAD && hits.length < 6; i++) {
-      const d = addDays(searchFrom, i);
-      const ok = freeSlots(d, ids, ahead).map((v, k) => v && !(sameDay(d, now) && now.getHours() >= SLOTS[k].to - 1));
-      if (ok.some(Boolean)) hits.push({ d, ok });
-    }
+    const hits = freeDays(ids, searchFrom, 6);
     const who = prefs.group ? (S.groups.find((g) => g.id === prefs.group)?.name || '') : `${ids.length}人`;
     body.append(h('section.next-free',
       h('h2', `${who}がそろって空いている日`),
       hits.length
-        ? h('ul', hits.map(({ d, ok }) => h('li',
+        ? h('ul', hits.map(({ d, ok }) => h('li.free-li',
+          h('button.btn.small', { type: 'button', onclick: () => openProposer({ date: d, group: prefs.group, slot: ok[2] ? 'ev' : ok[1] ? 'pm' : 'am' }) }, '提案'),
           h('button.free-row', { type: 'button', onclick: () => openDay(d) },
             h('span.fdate' + (dayKind(d) ? '.' + dayKind(d) : ''), mdw(d)),
             h('span.fslots', ok.every(Boolean) ? h('b', '1日中') : SLOTS.filter((_, k) => ok[k]).map((s) => h('b', s.label))),
@@ -98,7 +96,20 @@ export function renderFree(main, rerender) {
   }
 }
 
+// 全員が空いている日を、近い順に
+export function freeDays(ids, from, max) {
+  const ahead = occurrencesIn(from, addDays(from, LOOKAHEAD));
+  const now = new Date();
+  const hits = [];
+  for (let i = 0; i < LOOKAHEAD && hits.length < max; i++) {
+    const d = addDays(from, i);
+    const ok = freeSlots(d, ids, ahead).map((v, k) => v && !(sameDay(d, now) && now.getHours() >= SLOTS[k].to - 1));
+    if (ok.some(Boolean)) hits.push({ d, ok });
+  }
+  return hits;
+}
+
 function freeSlots(d, ids, occ) {
   const todays = occ.filter((o) => covers(o, d));
-  return SLOTS.map((s) => ids.every((id) => !todays.some((o) => o.ev.owner === id && slotBusy(o, d, s))));
+  return SLOTS.map((s) => ids.every((id) => !todays.some((o) => involved(o, id) && slotBusy(o, d, s))));
 }

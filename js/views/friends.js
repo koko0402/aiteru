@@ -39,7 +39,7 @@ export function renderFriends(main, rerender) {
     h('section.me-card', { '--c': me.color },
       h('i.big-dot'),
       h('div.grow', h('p.me-name', me.name), h('p.handle', '@' + me.handle)),
-      h('button.btn.small', { type: 'button', onclick: () => shareOrCopy({ title: 'あいてる？', text: `「あいてる？」で予定を見せあおう。ID: @${me.handle}`, url: link }) }, icon('share', 16), 'IDを送る')),
+      h('button.btn.small', { type: 'button', onclick: () => shareOrCopy({ title: 'TIMO', text: `「TIMO」で予定を見せあおう。ID: @${me.handle}`, url: link }) }, icon('share', 16), 'IDを送る')),
     h('section.blk', h('h2.sec', 'IDで追加'), search, result));
 
   if (S.incoming.length) {

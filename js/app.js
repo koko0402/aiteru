@@ -1,5 +1,6 @@
-import { h, fill, icon, toast } from './lib/dom.js';
-import { S, boot, subscribe } from './store.js';
+import { h, fill, icon, toast, sheetsOpen } from './lib/dom.js';
+import { S, boot, subscribe, whenNotice } from './store.js';
+import { noticeText } from './views/notices.js';
 import { renderAuth } from './views/auth.js';
 import { renderMonth, showMonthOf } from './views/month.js';
 import { renderFree } from './views/free.js';
@@ -97,6 +98,9 @@ function draw() {
   drawNav();
   drawBanner();
 }
+
+// シートを開いている間は、かぶらないようにベルの数字だけにする
+whenNotice((n) => { if (!sheetsOpen()) toast(noticeText(n)); });
 
 let lastUser = null;
 subscribe(() => {

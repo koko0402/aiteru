@@ -1,12 +1,12 @@
 // App files: network first (so updates show at once), cache as the fallback when offline.
 // Data from Supabase is never cached here; the app keeps its own copy of the last view.
-const CACHE = 'aiteru-v3';
+const CACHE = 'aiteru-v4';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/config.js', './js/store.js', './js/lib/dates.js', './js/lib/dom.js',
   './js/views/auth.js', './js/views/editor.js', './js/views/free.js', './js/views/friends.js',
-  './js/views/month.js', './js/views/settings.js', './js/views/shared.js', './js/views/sheets.js',
-  './icons/icon.svg', './icons/icon-192.png',
+  './js/views/month.js', './js/views/notices.js', './js/views/proposals.js', './js/views/talk.js', './js/views/timeline.js', './js/views/settings.js', './js/views/shared.js', './js/views/sheets.js',
+  './icons/icon-192.png',
 ];
 const CDN = ['https://cdn.jsdelivr.net/', 'https://fonts.googleapis.com/', 'https://fonts.gstatic.com/'];
 

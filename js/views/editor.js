@@ -2,6 +2,8 @@ import { h, fill, icon, openSheet, sheetHead, ask, toast, busy } from '../lib/do
 import { WD, ymd, fromYmd, addDays, day0, sameDay, hhmm, at, parseTimeInTitle, pad } from '../lib/dates.js';
 import { S, prefs, savePrefs, saveEvent, deleteEvent, skipDay, endRepeatBefore, nameOf, colorOf, people } from '../store.js';
 import { dot, swatch } from './shared.js';
+import { openProposer } from './proposals.js';
+import { talkBox, historyBox } from './talk.js';
 
 const PRESETS = [
   { label: '朝', st: '09:00', et: '12:00' },
@@ -13,11 +15,12 @@ const dateText = (s) => { const d = fromYmd(s); return `${d.getMonth() + 1}月${
 const minutes = (t) => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
 const plusMinutes = (t, n) => { let m = (minutes(t) + n) % 1440; if (m < 0) m += 1440; return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
 
-function blank(date) {
+function blank(date, hour) {
   const now = new Date();
   const d = day0(date || now);
   let st = '10:00';
   if (sameDay(d, now)) st = `${pad(Math.min(23, now.getHours() + 1))}:00`;
+  if (hour != null) st = `${pad(hour)}:00`;
   const et = st === '23:00' ? '23:59' : plusMinutes(st, 60);
   const share = prefs.lastShare || { friends: true, users: [], groups: [], details: true };
   return {
@@ -25,7 +28,7 @@ function blank(date) {
     shareFriends: !!share.friends && S.friends.length > 0,
     users: new Set((share.users || []).filter((id) => S.friends.includes(id))),
     groups: new Set((share.groups || []).filter((id) => S.groups.some((g) => g.id === id))),
-    details: share.details !== false, place: '', memo: '',
+    details: share.details !== false, place: '', memo: '', tentative: false, ask: false,
   };
 }
 
@@ -33,7 +36,7 @@ function fromEvent(ev) {
   const f = {
     id: ev.id, title: ev.title || '', allDay: ev.allDay, repeat: ev.repeatWeeks, until: ev.repeatUntil || '',
     shareFriends: ev.shareFriends, users: new Set(ev.users), groups: new Set(ev.groups),
-    details: ev.showDetails, place: ev.place, memo: ev.memo,
+    details: ev.showDetails, place: ev.place, memo: ev.memo, tentative: ev.tentative, ask: ev.askRsvp,
   };
   if (ev.allDay) {
     Object.assign(f, { sd: ymd(ev.start), ed: ymd(addDays(ev.end, -1) < ev.start ? ev.start : addDays(ev.end, -1)), st: '10:00', et: '11:00' });
@@ -44,7 +47,7 @@ function fromEvent(ev) {
 }
 
 // A date or time that looks like text but opens the phone's own picker
-function pickerField(type, value, onChange, label) {
+export function pickerField(type, value, onChange, label) {
   const shown = h('span.pick-text', type === 'date' ? dateText(value) : value);
   const input = h('input.pick-input', { type, value, 'aria-label': label, required: type === 'date' });
   input.addEventListener('change', () => { if (input.value) onChange(input.value); });
@@ -52,12 +55,15 @@ function pickerField(type, value, onChange, label) {
   return h('label.pick.' + type, shown, input);
 }
 
-export function openEditor({ ev = null, date = null, occDate = null } = {}) {
-  const f = ev ? fromEvent(ev) : blank(date);
-  let touchedTime = !!ev;
+export function openEditor({ ev = null, date = null, occDate = null, hour = null } = {}) {
+  const f = ev ? fromEvent(ev) : blank(date, hour);
+  let touchedTime = !!ev || hour != null;
+  const talk = ev && ev.showDetails && (ev.shareFriends || ev.users.length || ev.groups.length)
+    ? talkBox({ ev, start: occDate || ev.start, end: ev.end }) : null;
   let parsed = null;
 
   openSheet((api) => {
+    api.onclose = () => talk?.stop();
     const titleIn = h('input.title-in', {
       type: 'text', maxlength: 60, value: f.title, enterkeyhint: 'done',
       placeholder: 'なにをする？（例: 18時 カラオケ）', 'aria-label': 'タイトル', autocomplete: 'off',
@@ -120,6 +126,13 @@ export function openEditor({ ev = null, date = null, occDate = null } = {}) {
           overnight ? h('small.tag', '翌日') : null));
     }
 
+    const kariBox = h('div');
+    function drawKari() {
+      fill(kariBox, h('div.seg', { role: 'radiogroup', 'aria-label': '確定か仮か' }, [[false, '確定'], [true, '仮']].map(([v, l]) => h('button' + (f.tentative === v ? '.on' : ''), {
+        type: 'button', role: 'radio', 'aria-checked': String(f.tentative === v), onclick: () => { f.tentative = v; drawKari(); },
+      }, l))), f.tentative ? h('p.muted.small', '点線で表示され、友だちにも仮だと伝わります。') : null);
+    }
+
     function drawRepeat() {
       const opts = [[0, 'なし'], [1, '毎週'], [2, '隔週']];
       fill(repeatBox, 
@@ -178,10 +191,12 @@ export function openEditor({ ev = null, date = null, occDate = null } = {}) {
         !friends.length && !S.groups.length ? h('p.muted.small', '友だちを追加すると、ここで共有先を選べます。') : null,
         onlyMe ? null : h('div.seg.details', { role: 'radiogroup', 'aria-label': '見せかた' },
           h('button' + (f.details ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(f.details), onclick: () => { f.details = true; drawShare(); } }, icon('eye', 16), '内容も見せる'),
-          h('button' + (!f.details ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(!f.details), onclick: () => { f.details = false; drawShare(); } }, icon('eyeOff', 16), '「予定あり」だけ')));
+          h('button' + (!f.details ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(!f.details), onclick: () => { f.details = false; drawShare(); } }, icon('eyeOff', 16), '「予定あり」だけ')),
+        onlyMe || !f.details ? null : h('button.row.switch-row', { type: 'button', role: 'switch', 'aria-checked': String(f.ask), onclick: () => { f.ask = !f.ask; drawShare(); } },
+          h('span.grow', '参加・不参加を聞く', h('small.handle', '返事は、この予定が見える人みんなに見えます')), h('i.switch' + (f.ask ? '.on' : ''))));
     }
 
-    drawWhen(); drawRepeat(); drawShare();
+    drawWhen(); drawKari(); drawRepeat(); drawShare();
 
     async function onSave(e) {
       e.preventDefault();
@@ -203,6 +218,7 @@ export function openEditor({ ev = null, date = null, occDate = null } = {}) {
       try {
         await saveEvent({
           id: f.id, title, start_at: start.toISOString(), end_at: end.toISOString(), all_day: f.allDay,
+          tentative: f.tentative, ask_rsvp: f.ask && f.details && audience().size > 0,
           show_details: f.details, share_friends: f.shareFriends,
           repeat_weeks: f.repeat, repeat_until: f.repeat && f.until ? f.until : null,
           share_users: f.shareFriends ? [] : [...f.users], share_groups: [...f.groups],
@@ -238,12 +254,15 @@ export function openEditor({ ev = null, date = null, occDate = null } = {}) {
     }
 
     const form = h('form.sheet-body.editor', { onsubmit: onSave },
-      h('div.owner-line', { '--c': colorOf(S.user.id) }, dot(S.user.id), ev ? '自分の予定' : '新しい予定'),
+      h('div.owner-line', { '--c': colorOf(S.user.id) }, dot(S.user.id), ev ? '自分の予定' : '新しい予定',
+        !ev && (S.friends.length || S.groups.length) ? h('button.btn.small.to-prop', { type: 'button', onclick: async () => { const t = f.title.trim(); await api.close(); openProposer({ title: t, date: fromYmd(f.sd) }); } }, '友だちに提案') : null),
       titleIn, readHint,
       h('section.blk', when),
+      h('section.blk', kariBox),
       h('section.blk', h('h3.sec', icon('repeat', 16), 'くり返し'), repeatBox),
       h('section.blk', shareBox),
       h('section.blk.more-fields', placeIn, memoIn),
+      talk?.el, ev ? historyBox(ev.id) : null,
       err,
       h('div.sheet-foot',
         ev ? h('button.icon-btn.danger-text', { type: 'button', 'aria-label': '削除', onclick: onDelete }, icon('trash')) : null,

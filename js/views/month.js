@@ -1,13 +1,17 @@
 import { h, icon, PEN_RING } from '../lib/dom.js';
 import { WD, addDays, day0, sameDay, monthWeeks, holidayName, dayKind, lastDay, daysBetween, hm } from '../lib/dates.js';
-import { S, prefs, visiblePeople, occurrencesIn, ensureRange, colorOf } from '../store.js';
+import { S, prefs, savePrefs, visiblePeople, occurrencesIn, ensureRange, colorOf } from '../store.js';
 import { filterBar, titleOf } from './shared.js';
 import { openDay } from './sheets.js';
+import { proposalOccs, proposalStrip } from './proposals.js';
+import { bell } from './notices.js';
+import { renderTimeline, timelineTitle } from './timeline.js';
 
 const HEAD = 23;   // room for the date number
 const LANE = 18;   // one row of plans
 const now0 = new Date();
 let cur = { y: now0.getFullYear(), m: now0.getMonth() };
+let curDay = day0(now0); // 週・日表示で見ている日
 let laneCap = Math.max(2, Math.floor(((window.innerHeight - 230) / 6 - HEAD) / LANE));
 let wide = window.innerWidth > 720;
 let slide = '';
@@ -20,6 +24,7 @@ export function goMonth(delta) {
 }
 export function showMonthOf(d) {
   cur = { y: d.getFullYear(), m: d.getMonth() };
+  curDay = day0(d);
   slide = '';
 }
 export function goToday() {
@@ -29,21 +34,55 @@ export function goToday() {
 }
 export const shownMonth = () => ({ ...cur });
 
+const VIEWS = [['month', '月'], ['week', '週'], ['day', '日']];
+function setView(v) {
+  if (v !== 'month' && prefs.calView === 'month') {
+    const t = new Date();
+    curDay = cur.y === t.getFullYear() && cur.m === t.getMonth() ? day0(t) : new Date(cur.y, cur.m, 1);
+  } else if (v === 'month') { cur = { y: curDay.getFullYear(), m: curDay.getMonth() }; slide = ''; }
+  prefs.calView = v;
+  savePrefs();
+}
+function bar() {
+  return h('div.cal-bar',
+    h('div.seg.compact.view-seg', { role: 'radiogroup', 'aria-label': '表示の切りかえ' }, VIEWS.map(([v, l]) => h('button' + (prefs.calView === v ? '.on' : ''), {
+      type: 'button', role: 'radio', 'aria-checked': String(prefs.calView === v), onclick: () => setView(v),
+    }, l))), filterBar());
+}
+
+function renderSpan(main, rerender) {
+  const step = prefs.calView === 'day' ? 1 : 7;
+  const move = (n) => { curDay = addDays(curDay, n * step); rerender(); };
+  const [year, big, rest] = timelineTitle(curDay);
+  const unit = step === 1 ? '日' : '週';
+  main.append(h('header.view-head.cal-head',
+    h('h1.month-title', { 'aria-live': 'polite' }, h('span.year', year), h('span.mon', h('b', big), rest)),
+    h('div.head-actions', bell(),
+      h('button.btn.small.ghost', { type: 'button', onclick: () => { curDay = day0(new Date()); rerender(); } }, '今日'),
+      h('button.icon-btn', { type: 'button', 'aria-label': `前の${unit}`, onclick: () => move(-1) }, icon('left')),
+      h('button.icon-btn', { type: 'button', 'aria-label': `次の${unit}`, onclick: () => move(1) }, icon('right')))),
+  bar());
+  const strip = proposalStrip();
+  if (strip) main.append(strip);
+  renderTimeline(main, curDay, move);
+}
+
 export function renderMonth(main, rerender) {
+  if (prefs.calView !== 'month') { ro?.disconnect(); renderSpan(main, rerender); return; }
   const today = new Date();
   const weeks = monthWeeks(cur.y, cur.m, prefs.weekStart);
   const from = weeks[0][0];
   const to = addDays(weeks[weeks.length - 1][6], 1);
   ensureRange(addDays(from, -35), addDays(to, 42));
   const owners = new Set(visiblePeople());
-  const occ = occurrencesIn(from, to, owners);
+  const occ = [...occurrencesIn(from, to, owners), ...proposalOccs(from, to)];
   const isThisMonth = cur.y === today.getFullYear() && cur.m === today.getMonth();
 
   const head = h('header.view-head.cal-head',
     h('h1.month-title', { 'aria-live': 'polite' },
       h('span.year', `${cur.y}`),
       h('span.mon', h('b', `${cur.m + 1}`), '月')),
-    h('div.head-actions',
+    h('div.head-actions', bell(),
       h('button.btn.small.ghost' + (isThisMonth ? '.muted' : ''), { type: 'button', onclick: () => { goToday(); rerender(); } }, '今日'),
       h('button.icon-btn', { type: 'button', 'aria-label': '前の月', onclick: () => { goMonth(-1); rerender(); } }, icon('left')),
       h('button.icon-btn', { type: 'button', 'aria-label': '次の月', onclick: () => { goMonth(1); rerender(); } }, icon('right'))));
@@ -78,7 +117,7 @@ export function renderMonth(main, rerender) {
   });
   ro.observe(grid);
 
-  main.append(head, filterBar(), weekdays, grid);
+  main.append(...[head, bar(), proposalStrip(), weekdays, grid].filter(Boolean));
 }
 
 function renderWeek(week, occ, today) {
@@ -133,7 +172,7 @@ function renderWeek(week, occ, today) {
     for (let i = g.s; i <= g.e; i++) if (g.lane >= room[i]) fits = false;
     if (!fits) { for (let i = g.s; i <= g.e; i++) hidden[i]++; continue; }
     const ev = g.o.ev;
-    const bar = h('div.bar' + (g.span ? '.span' : '.timed') + (ev.title == null ? '.busy' : '') + (g.cutL ? '.cut-l' : '') + (g.cutR ? '.cut-r' : ''), {
+    const bar = h('div.bar' + (g.span ? '.span' : '.timed') + (ev.title == null ? '.busy' : '') + (ev.tentative ? '.tent' : '') + (ev.proposal ? '.prop' : '') + (g.cutL ? '.cut-l' : '') + (g.cutR ? '.cut-r' : ''), {
       '--c': colorOf(ev.owner),
       '--s': g.s, '--w': g.e - g.s + 1, '--lane': g.lane,
     },
