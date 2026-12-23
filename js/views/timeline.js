@@ -1,7 +1,7 @@
 import { h, icon } from '../lib/dom.js';
 import { WD, addDays, day0, sameDay, startOfWeek, dayKind, covers, hm, holidayName } from '../lib/dates.js';
-import { prefs, visiblePeople, occurrencesIn, ensureRange, nameOf, colorOf } from '../store.js';
-import { dot, titleOf } from './shared.js';
+import { prefs, visiblePeople, occurrencesIn, ensureRange, nameOf } from '../store.js';
+import { dot, titleOf, holidayOccs, paint } from './shared.js';
 import { proposalOccs, openProposal } from './proposals.js';
 import { openDay, openOcc } from './sheets.js';
 import { openEditor } from './editor.js';
@@ -9,10 +9,13 @@ import { openEditor } from './editor.js';
 const HOUR = 46;
 let top = 8 * HOUR - 10;
 
+// 今年のあいだは年を出さない
+export const yearLabel = (y) => (y === new Date().getFullYear() ? null : h('small', `${y}年`));
+
 export function timelineTitle(cur) {
-  if (prefs.calView === 'day') return [`${cur.getFullYear()}`, `${cur.getMonth() + 1}/${cur.getDate()}`, WD[cur.getDay()]];
+  if (prefs.calView === 'day') return [yearLabel(cur.getFullYear()), `${cur.getMonth() + 1}月${cur.getDate()}日`, h('small', `(${WD[cur.getDay()]})`)];
   const a = startOfWeek(cur, prefs.weekStart), b = addDays(a, 6);
-  return [`${a.getFullYear()}`, `${a.getMonth() + 1}/${a.getDate()}`, a.getMonth() === b.getMonth() ? `–${b.getDate()}` : `–${b.getMonth() + 1}/${b.getDate()}`];
+  return [yearLabel(b.getFullYear()), a.getMonth() === b.getMonth() ? `${a.getMonth() + 1}月` : `${a.getMonth() + 1}月 – ${b.getMonth() + 1}月`, null];
 }
 
 export function renderTimeline(main, cur, move) {
@@ -22,12 +25,12 @@ export function renderTimeline(main, cur, move) {
   const now = new Date();
   ensureRange(addDays(first, -14), addDays(last, 14));
   const ids = visiblePeople();
-  const occ = [...occurrencesIn(first, last, new Set(ids)), ...proposalOccs(first, last)];
+  const occ = [...holidayOccs(first, last), ...occurrencesIn(first, last, new Set(ids)), ...proposalOccs(first, last)];
   const cols = dayView ? ids.map((id) => ({ d: first, id })) : Array.from({ length: 7 }, (_, i) => ({ d: addDays(first, i) }));
-  const inCol = (o, c) => covers(o, c.d) && (!c.id || o.ev.owner === c.id);
+  const inCol = (o, c) => covers(o, c.d) && (!c.id || o.ev.owner === c.id || (o.ev.holiday && c.id === ids[0]));
   const isLong = (o) => o.ev.allDay || o.end - o.start >= 864e5;
   const cls = (o) => (o.ev.title == null ? '.busy' : '') + (o.ev.tentative ? '.tent' : '') + (o.ev.proposal ? '.prop' : '');
-  const open = (o) => (o.ev.proposal ? openProposal(o.ev.proposal.id) : openOcc(o));
+  const open = (o) => (o.ev.holiday ? openDay(o.start) : o.ev.proposal ? openProposal(o.ev.proposal.id) : openOcc(o));
   if (!cols.length) { main.append(h('div.empty', h('p', '表示する人がいません。上で人を選んでください。'))); return; }
 
   const head = h('div.tl-head', h('span'), cols.map((c) => (dayView
@@ -37,10 +40,10 @@ export function renderTimeline(main, cur, move) {
     }, h('small', WD[c.d.getDay()]), h('b', String(c.d.getDate()))))));
   const long = occ.filter(isLong);
   const allday = long.length ? h('div.tl-all', h('span', '終日'), cols.map((c) => h('div', long.filter((o) => inCol(o, c)).map((o) =>
-    h('button.tl-chip' + cls(o), { type: 'button', '--c': colorOf(o.ev.owner), onclick: () => open(o) }, titleOf(o.ev)))))) : null;
+    h('button.tl-chip' + cls(o), { type: 'button', ...paint(o.ev), onclick: () => open(o) }, titleOf(o.ev)))))) : null;
 
   const grid = h('div.tl-grid', { style: { height: `${24 * HOUR}px` } },
-    h('div.tl-hours', Array.from({ length: 23 }, (_, i) => h('span', { style: { top: `${(i + 1) * HOUR}px` } }, `${i + 1}`))),
+    h('div.tl-hours', Array.from({ length: 23 }, (_, i) => h('span', { style: { top: `${(i + 1) * HOUR}px` } }, `${i + 1}:00`))),
     cols.map((c) => {
       const box = h('div.tl-col' + (sameDay(c.d, now) ? '.today' : ''), { onclick: (e) => {
         if (e.target !== box) return;
@@ -62,8 +65,8 @@ export function renderTimeline(main, cur, move) {
       }
       flush();
       for (const it of items) {
-        box.append(h('button.tl-ev' + cls(it.o), {
-          type: 'button', '--c': colorOf(it.o.ev.owner), 'aria-label': `${nameOf(it.o.ev.owner)} ${hm(it.o.start)} ${titleOf(it.o.ev)}`, onclick: () => open(it.o),
+        box.append(h('button.tl-ev' + cls(it.o) + (!dayView && it.n > 1 ? '.thin' : ''), {
+          type: 'button', ...paint(it.o.ev), 'aria-label': `${nameOf(it.o.ev.owner)} ${hm(it.o.start)} ${titleOf(it.o.ev)}`, onclick: () => open(it.o),
           style: { top: `${it.a * HOUR}px`, height: `${Math.max(20, (it.b - it.a) * HOUR - 2)}px`, left: `${it.lane / it.n * 100}%`, width: `calc(${100 / it.n}% - 2px)` },
         }, h('b', titleOf(it.o.ev)), h('small', hm(it.o.start))));
       }

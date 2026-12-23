@@ -65,8 +65,6 @@ export function icon(name, size = 22, cls = '') {
   return s;
 }
 
-// A pen circle drawn around today's date: slightly uneven on purpose
-export const PEN_RING = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M23.2 6.1C30.6 7.4 35 13 34.3 20.3c-.8 7.9-7.6 13.6-15.4 12.9C11.3 32.5 5.7 26.4 6.4 18.9 7 11.8 12.8 6.3 20 6.2c2.6 0 4.9.6 6.9 1.6" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
 
 // ── bottom sheets, closed by the Android back button too ──
 const stack = [];

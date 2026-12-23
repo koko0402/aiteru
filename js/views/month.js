@@ -1,13 +1,13 @@
-import { h, icon, PEN_RING } from '../lib/dom.js';
+import { h, icon } from '../lib/dom.js';
 import { WD, addDays, day0, sameDay, monthWeeks, holidayName, dayKind, lastDay, daysBetween, hm } from '../lib/dates.js';
-import { S, prefs, savePrefs, visiblePeople, occurrencesIn, ensureRange, colorOf } from '../store.js';
-import { filterBar, titleOf } from './shared.js';
+import { S, prefs, savePrefs, visiblePeople, occurrencesIn, ensureRange } from '../store.js';
+import { filterBar, titleOf, holidayOccs, paint } from './shared.js';
 import { openDay } from './sheets.js';
 import { proposalOccs, proposalStrip } from './proposals.js';
 import { bell } from './notices.js';
-import { renderTimeline, timelineTitle } from './timeline.js';
+import { renderTimeline, timelineTitle, yearLabel } from './timeline.js';
 
-const HEAD = 23;   // room for the date number
+const HEAD = 27;   // room for the date number
 const LANE = 18;   // one row of plans
 const now0 = new Date();
 let cur = { y: now0.getFullYear(), m: now0.getMonth() };
@@ -56,7 +56,7 @@ function renderSpan(main, rerender) {
   const [year, big, rest] = timelineTitle(curDay);
   const unit = step === 1 ? '日' : '週';
   main.append(h('header.view-head.cal-head',
-    h('h1.month-title', { 'aria-live': 'polite' }, h('span.year', year), h('span.mon', h('b', big), rest)),
+    h('h1.month-title', { 'aria-live': 'polite' }, year, big, rest),
     h('div.head-actions', bell(),
       h('button.btn.small.ghost', { type: 'button', onclick: () => { curDay = day0(new Date()); rerender(); } }, '今日'),
       h('button.icon-btn', { type: 'button', 'aria-label': `前の${unit}`, onclick: () => move(-1) }, icon('left')),
@@ -75,13 +75,12 @@ export function renderMonth(main, rerender) {
   const to = addDays(weeks[weeks.length - 1][6], 1);
   ensureRange(addDays(from, -35), addDays(to, 42));
   const owners = new Set(visiblePeople());
-  const occ = [...occurrencesIn(from, to, owners), ...proposalOccs(from, to)];
+  const occ = [...holidayOccs(from, to), ...occurrencesIn(from, to, owners), ...proposalOccs(from, to)];
   const isThisMonth = cur.y === today.getFullYear() && cur.m === today.getMonth();
 
   const head = h('header.view-head.cal-head',
     h('h1.month-title', { 'aria-live': 'polite' },
-      h('span.year', `${cur.y}`),
-      h('span.mon', h('b', `${cur.m + 1}`), '月')),
+      yearLabel(cur.y), `${cur.m + 1}月`),
     h('div.head-actions', bell(),
       h('button.btn.small.ghost' + (isThisMonth ? '.muted' : ''), { type: 'button', onclick: () => { goToday(); rerender(); } }, '今日'),
       h('button.icon-btn', { type: 'button', 'aria-label': '前の月', onclick: () => { goMonth(-1); rerender(); } }, icon('left')),
@@ -131,8 +130,7 @@ function renderWeek(week, occ, today) {
       'aria-label': `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}曜日${hol ? ' ' + hol : ''}`,
       onclick: () => openDay(d),
     },
-      h('span.num', isToday ? h('i.ring', { html: PEN_RING }) : null, String(d.getDate())),
-      hol ? h('span.hol', hol) : null));
+      h('span.num', String(d.getDate()))));
   }
 
   // lay plans out in lanes; a multi-day plan is one bar across its days
@@ -144,7 +142,7 @@ function renderWeek(week, occ, today) {
     if (e < s) continue;
     segs.push({ o, s, e, span: o.ev.allDay || e > s, cutL: o.start < ws, cutR: lastDay(o) >= we });
   }
-  segs.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s) || (b.span - a.span) || (a.o.start - b.o.start));
+  segs.sort((a, b) => a.s - b.s || (b.o.ev.holiday ? 1 : 0) - (a.o.ev.holiday ? 1 : 0) || (b.e - b.s) - (a.e - a.s) || (b.span - a.span) || (a.o.start - b.o.start));
   const lanes = [];
   const perDay = Array(7).fill(0);
   for (const g of segs) {
@@ -173,10 +171,10 @@ function renderWeek(week, occ, today) {
     if (!fits) { for (let i = g.s; i <= g.e; i++) hidden[i]++; continue; }
     const ev = g.o.ev;
     const bar = h('div.bar' + (g.span ? '.span' : '.timed') + (ev.title == null ? '.busy' : '') + (ev.tentative ? '.tent' : '') + (ev.proposal ? '.prop' : '') + (g.cutL ? '.cut-l' : '') + (g.cutR ? '.cut-r' : ''), {
-      '--c': colorOf(ev.owner),
+      ...paint(ev),
       '--s': g.s, '--w': g.e - g.s + 1, '--lane': g.lane,
     },
-      !g.span ? h('i.pip') : null,
+      wide && !g.span ? h('i.pip') : null,
       wide && !g.span ? h('span.t', hm(g.o.start)) : null,
       h('span.label', titleOf(ev)));
     layer.append(bar);
