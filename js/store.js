@@ -2,8 +2,9 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_KEY, LOGIN_DOMAIN } from './config.js';
 import { ymd, expand } from './lib/dates.js';
 
+const AUTH_KEY = 'aiteru-auth';
 export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { persistSession: true, autoRefreshToken: true, storageKey: 'aiteru-auth' },
+  auth: { persistSession: true, autoRefreshToken: true, storageKey: AUTH_KEY },
 });
 
 export const S = {
@@ -102,7 +103,8 @@ export async function signUp({ handle, password, name, color }) {
 }
 
 export async function signOut() {
-  await sb.auth.signOut();
+  // この端末だけ。ほかの端末のログインはそのまま
+  await sb.auth.signOut({ scope: 'local' });
 }
 
 export async function changePassword(pw) {
@@ -120,13 +122,18 @@ export async function deleteAccount() {
 // ── session lifecycle ──
 let channel = null;
 export async function boot() {
-  const { data } = await sb.auth.getSession();
-  if (data.session) await startSession(data.session.user);
+  // 保存してあるログインですぐ開く。期限の更新は裏で行い、電波が悪くてもログイン画面には戻さない
+  const user = storedUser();
+  if (user) startSession(user);
   S.ready = true;
   emit();
-  sb.auth.onAuthStateChange((_event, session) => {
+  sb.auth.onAuthStateChange((event, session) => {
     const uid = session?.user?.id ?? null;
-    if (uid === (S.user?.id ?? null)) return;
+    if (!uid && storedUser()) return; // 更新に失敗しただけで、ログインは残っている
+    if (uid === (S.user?.id ?? null)) {
+      if (uid && event === 'TOKEN_REFRESHED' && S.offline) setTimeout(refreshAll, 0);
+      return;
+    }
     setTimeout(() => (uid ? startSession(session.user) : endSession()), 0);
   });
   document.addEventListener('visibilitychange', () => {
@@ -135,11 +142,23 @@ export async function boot() {
   window.addEventListener('online', () => S.user && refreshAll());
 }
 
+function storedUser() {
+  const s = safeJSON(localStorage.getItem(AUTH_KEY));
+  return s.refresh_token && s.user?.id ? s.user : null;
+}
+// ログインの更新に失敗したまま読むと「予定が空」に見えるので、そのときは読まない
+async function online() {
+  const { data } = await sb.auth.getSession();
+  if (!data.session) throw new Error('network: no session');
+}
+
 async function startSession(user) {
   S.user = user;
   restoreCache();
   emit();
+  if (!/Firefox/.test(navigator.userAgent)) navigator.storage?.persist?.().catch(() => {}); // 端末に消されにくくする
   try { await refreshSocial(); } catch (e) { markOffline(e); }
+  if (S.user?.id !== user.id) return;
   listen();
   nativeLink();
 }
@@ -184,6 +203,7 @@ function markOffline(e) {
 
 // ── friends & groups ──
 export async function refreshSocial() {
+  await online();
   const [p, f, g, m] = await Promise.all([
     sb.from('profiles').select('id,handle,name,color'),
     sb.from('friendships').select('requester,addressee,status,created_at'),
@@ -191,6 +211,7 @@ export async function refreshSocial() {
     sb.from('group_members').select('group_id,user_id,joined_at'),
   ]);
   for (const r of [p, f, g, m]) if (r.error) throw r.error;
+  if (!S.user) return;
   const me = S.user.id;
   S.profiles = new Map(p.data.map((x) => [x.id, x]));
   S.me = S.profiles.get(me) || S.me;
@@ -353,6 +374,7 @@ export function refreshEvents() {
     try {
       do {
         again = false;
+        await online();
         const { from, to } = S.loaded;
         const { data, error } = await sb.from('events').select(SEL)
           .lt('start_at', to.toISOString())
@@ -416,6 +438,7 @@ export const involved = (o, id) => o.ev.owner === id || rsvpOf(o, id) === 'yes';
 // ── 提案 ──
 export async function refreshProposals() {
   if (!S.user) return;
+  await online();
   const { data, error } = await sb.rpc('my_proposals');
   if (error) throw error;
   if (!S.user) return;
@@ -462,6 +485,7 @@ let onNewNotice = null;
 export const whenNotice = (fn) => { onNewNotice = fn; };
 export async function refreshNotices() {
   if (!S.user) return;
+  await online();
   const [n, m] = await Promise.all([
     sb.from('notices').select('*').order('id', { ascending: false }).limit(60),
     sb.from('notice_prefs').select('muted').maybeSingle(),

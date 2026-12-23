@@ -1,4 +1,4 @@
-import { h, icon, toast, ask, copyText, busy, openSheet, sheetHead } from '../lib/dom.js';
+import { h, icon, toast, ask, copyText, busy, openSheet, sheetHead, pwField } from '../lib/dom.js';
 import { S, prefs, savePrefs, updateProfile, signOut, changePassword, deleteAccount, feedToken, resetFeedToken, feedUrl, inApp } from '../store.js';
 import { palette } from './sheets.js';
 import { noticeSettings, openHistory } from './notices.js';
@@ -125,6 +125,6 @@ function openPassword() {
         busy(btn, true);
         try { await changePassword(pw.value); toast('変えました'); api.close(); } catch (er) { toast(er.message); busy(btn, false); }
       },
-    }, pw, btn)];
+    }, pwField(pw), btn)];
   }, { cls: 'small', label: 'パスワードを変える' });
 }

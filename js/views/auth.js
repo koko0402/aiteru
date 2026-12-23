@@ -1,4 +1,4 @@
-import { h, fill, busy } from '../lib/dom.js';
+import { h, fill, busy, pwField } from '../lib/dom.js';
 import { COLORS } from '../config.js';
 import { signIn, signUp } from '../store.js';
 import { palette } from './sheets.js';
@@ -43,7 +43,7 @@ export function renderAuth(root) {
   },
     mode === 'signup' ? [h('label.lbl', { for: 'auth-name' }, '名前'), name] : null,
     h('label.lbl', { for: 'auth-id' }, 'ID'), handle,
-    h('label.lbl', { for: 'auth-pw' }, 'パスワード'), pw,
+    h('label.lbl', { for: 'auth-pw' }, 'パスワード'), pwField(pw),
     mode === 'signup' ? [h('p.lbl', 'じぶんの色'), pal, h('p.muted.small', 'IDは友だち追加に使います。あとから変えられません。パスワードを忘れると戻せないので、控えておいてください。')] : null,
     err, submit);
 

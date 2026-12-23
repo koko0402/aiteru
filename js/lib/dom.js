@@ -186,6 +186,25 @@ export async function copyText(t) {
   }
 }
 
+// パスワード欄に「表示／非表示」をつける
+export function pwField(input) {
+  const btn = h('button.pw-eye', { type: 'button', onclick: () => set(input.type === 'password') });
+  const set = (show) => {
+    const { selectionStart: a, selectionEnd: b } = input;
+    const typing = document.activeElement === input;
+    input.type = show ? 'text' : 'password';
+    fill(btn, icon(show ? 'eyeOff' : 'eye', 18), show ? '非表示' : '表示');
+    btn.setAttribute('aria-label', show ? 'パスワードを非表示にする' : 'パスワードを表示する');
+    if (typing) { input.focus(); input.setSelectionRange(a, b); }
+  };
+  // 押してもキーボードが閉じないように
+  btn.addEventListener('pointerdown', (e) => e.preventDefault());
+  input.setAttribute('autocapitalize', 'none');
+  input.setAttribute('spellcheck', 'false');
+  set(false);
+  return h('div.pw', input, btn);
+}
+
 export function busy(btn, on, label) {
   if (on) { btn.dataset.label = btn.textContent; btn.disabled = true; if (label) btn.textContent = label; }
   else { btn.disabled = false; if (btn.dataset.label) btn.textContent = btn.dataset.label; }

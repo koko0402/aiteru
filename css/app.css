@@ -627,3 +627,6 @@ body.sheet-open #toast { bottom: calc(24px + var(--safe-b)); }
 .tl-now { position: absolute; left: 0; right: 0; height: 0; border-top: 1.5px solid var(--accent); pointer-events: none; }
 .sheet-body > .owner { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink2); }
 #toast { width: max-content; max-width: min(88vw, 420px); }
+.pw { position: relative; }
+.pw .field { padding-right: 92px; }
+.pw-eye { position: absolute; right: 1px; top: 1px; height: 42px; padding: 0 12px; display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink2); }
